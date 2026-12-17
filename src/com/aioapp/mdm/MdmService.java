@@ -2467,6 +2467,29 @@ public class MdmService extends Service {
                         err == null ? ("uninstalled " + pkg) : err);
                 break;
             }
+            // Clear one app's data or only its cache (1.22.17; the device page's Clear app data /
+            // Clear cache). This client runs as the system uid, so it holds both permissions.
+            case "app_data_clear":
+            case "app_cache_clear": {
+                String pkg = payload.optString("package", "");
+                boolean cacheOnly = "app_cache_clear".equals(cmdType);
+                if (pkg.isEmpty()) {
+                    reportTerminal(cmdId, serialNumber, "failed", "missing package");
+                    break;
+                }
+                if (pkg.equals(getPackageName())) {
+                    reportTerminal(cmdId, serialNumber, "failed", "refused: that is the MDM client itself");
+                    break;
+                }
+                if (!isPackageInstalled(pkg)) {
+                    reportTerminal(cmdId, serialNumber, "failed", pkg + " is not installed");
+                    break;
+                }
+                String err = clearAppStorage(pkg, cacheOnly);
+                reportTerminal(cmdId, serialNumber, err == null ? "completed" : "failed",
+                        err == null ? ("cleared " + pkg + "'s " + (cacheOnly ? "cache" : "data")) : err);
+                break;
+            }
             case "shell": {
                 String shellCmd = payload.optString("cmd", "");
                 if (shellCmd.isEmpty()) {
@@ -3704,6 +3727,34 @@ public class MdmService extends Service {
      * the DELETE_PACKAGES permission (granted to this platform-signed privileged app).
      * Returns null on success, or an error message on failure.
      */
+    /** Clears pkg's data (or only its cache); null on success, else why not. Waits up to 30 s. */
+    private String clearAppStorage(String pkg, boolean cacheOnly) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        android.content.pm.IPackageDataObserver obs = new android.content.pm.IPackageDataObserver.Stub() {
+            @Override
+            public void onRemoveCompleted(String p, boolean succeeded) {
+                ok.set(succeeded);
+                latch.countDown();
+            }
+        };
+        try {
+            if (cacheOnly) {
+                getPackageManager().deleteApplicationCacheFiles(pkg, obs);
+            } else {
+                android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+                if (am == null || !am.clearApplicationUserData(pkg, obs)) {
+                    return "Android refused to clear " + pkg;
+                }
+            }
+            if (!latch.await(30, TimeUnit.SECONDS)) return "no answer from Android in 30 s";
+            return ok.get() ? null : ("Android could not clear " + pkg);
+        } catch (Exception e) {
+            Log.e(TAG, "clear " + pkg + " failed", e);
+            return "clear failed: " + e.getMessage();
+        }
+    }
+
     private String uninstallPackage(String pkg) {
         try {
             PackageInstaller installer = getPackageManager().getPackageInstaller();
@@ -3857,6 +3908,9 @@ public class MdmService extends Service {
         extra.put("apk_pull_cmd", true);
         // Split APK bundles (.xapk): every part in one session (1.22.4).
         extra.put("apk_bundle_cmd", true);
+        // Clear one app's data or cache (1.22.17).
+        extra.put("app_data_clear_cmd", true);
+        extra.put("app_cache_clear_cmd", true);
         // Lost mode as it stands on the device, and the saved Wi-Fi networks (no passwords).
         extra.put("lost_mode", LostMode.report(MdmService.this));
         // Lost-device reporting over Bluetooth LE (1.13.0): what the hardware can do, the
