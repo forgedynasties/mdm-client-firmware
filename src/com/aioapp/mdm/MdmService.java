@@ -4734,7 +4734,52 @@ public class MdmService extends Service {
         }
     }
 
+    // Permanent MACs (1.22.18, 18 Dec 2026, user: "permanent mac" on the device's Network and About):
+    // the factory Wi-Fi MAC (WifiManager.getFactoryMacAddresses, a system API this uid may call; the
+    // interface itself may use a random one) and the Ethernet MAC (eth0). They never change: read
+    // until found.
+    private String factoryWifiMac = null, ethMac = null;
+
+    private void putMacs(JSONObject extra) throws JSONException {
+        if (factoryWifiMac == null) {
+            try {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                Object r = WifiManager.class.getMethod("getFactoryMacAddresses").invoke(wm);
+                if (r instanceof String[] && ((String[]) r).length > 0) factoryWifiMac = cleanMac(((String[]) r)[0]);
+            } catch (Throwable t) {
+                Log.w(TAG, "factory Wi-Fi MAC: " + t);
+            }
+        }
+        if (ethMac == null) {
+            String m = readSmallFile("/sys/class/net/eth0/address");
+            if (m != null) ethMac = cleanMac(m);
+        }
+        if (factoryWifiMac != null) extra.put("wifi_mac", factoryWifiMac);
+        if (ethMac != null) extra.put("eth_mac", ethMac);
+    }
+
+    /** A MAC in lower case, or null for none / all zeros / the 02:00:00:00:00:00 placeholder. */
+    private static String cleanMac(String m) {
+        if (m == null) return null;
+        m = m.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!m.matches("([0-9a-f]{2}:){5}[0-9a-f]{2}") || m.equals("00:00:00:00:00:00") || m.equals("02:00:00:00:00:00")) return null;
+        return m;
+    }
+
+    private static String readSmallFile(String path) {
+        java.io.BufferedReader r = null;
+        try {
+            r = new java.io.BufferedReader(new java.io.FileReader(path));
+            return r.readLine();
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (r != null) try { r.close(); } catch (java.io.IOException ignore) {}
+        }
+    }
+
     private void populateWifiInfo(JSONObject extra) throws JSONException {
+        putMacs(extra);
         long now = SystemClock.elapsedRealtime();
         if (cachedWifiExtra != null && now - wifiLastMs < WIFI_CACHE_MS) {
             extra.put("ip_address", cachedWifiExtra.opt("ip_address"));
